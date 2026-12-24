@@ -447,7 +447,7 @@
     },
     "attribute_name": {
       "type": "PATTERN",
-      "value": "[^<>\"'/=\\s]+"
+      "value": "[^<>\"'/=\\s&][^<>\"'/=\\s]*"
     },
     "attribute_value": {
       "type": "SEQ",
@@ -485,15 +485,23 @@
               {
                 "type": "IMMEDIATE_TOKEN",
                 "content": {
-                  "type": "PATTERN",
-                  "value": "[^>\\s&]+"
+                  "type": "PREC",
+                  "value": 1,
+                  "content": {
+                    "type": "PATTERN",
+                    "value": "[^>\\s&]+"
+                  }
                 }
               },
               {
                 "type": "IMMEDIATE_TOKEN",
                 "content": {
-                  "type": "STRING",
-                  "value": "&"
+                  "type": "PREC",
+                  "value": 1,
+                  "content": {
+                    "type": "STRING",
+                    "value": "&"
+                  }
                 }
               },
               {
@@ -501,8 +509,12 @@
                 "content": {
                   "type": "IMMEDIATE_TOKEN",
                   "content": {
-                    "type": "PATTERN",
-                    "value": "&(#([xX][0-9a-fA-F]{1,6}|[0-9]{1,7});?|[A-Za-z][A-Za-z0-9]{0,31};)"
+                    "type": "PREC",
+                    "value": 1,
+                    "content": {
+                      "type": "PATTERN",
+                      "value": "&(#([xX][0-9a-fA-F]{1,6}|[0-9]{1,7});?|[A-Za-z][A-Za-z0-9]{0,31};)"
+                    }
                   }
                 },
                 "named": true,
@@ -657,7 +669,7 @@
           "type": "TOKEN",
           "content": {
             "type": "PATTERN",
-            "value": "\\s*([^<&\\s]|&[^A-Za-z#<&])([^<&]|&[^A-Za-z#<&])*"
+            "value": "\\s*([^<&\\s]|&([^A-Za-z#<&]|#[^0-9xX<&]))([^<&]|&([^A-Za-z#<&]|#[^0-9xX<&]))*"
           }
         },
         {

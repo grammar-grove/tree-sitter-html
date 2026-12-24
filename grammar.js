@@ -13,19 +13,17 @@
 const ATTRIBUTE_ENTITY = /&(#([xX][0-9a-fA-F]{1,6}|[0-9]{1,7});?|[A-Za-z][A-Za-z0-9]{0,31};)/;
 
 module.exports = grammar({
-  name: 'html',
+  name: "html",
 
-  extras: _ => [
-    /\s+/,
-  ],
+  extras: (_) => [/\s+/],
 
-  externals: $ => [
+  externals: ($) => [
     $._start_tag_name,
     $._script_start_tag_name,
     $._style_start_tag_name,
     $._end_tag_name,
     $.erroneous_end_tag_name,
-    '/>',
+    "/>",
     $._implicit_end_tag,
     $.raw_text,
     $.comment,
@@ -34,156 +32,84 @@ module.exports = grammar({
   ],
 
   rules: {
-    document: $ => repeat($._node),
+    document: ($) => repeat($._node),
 
-    doctype: $ => seq(
-      '<!',
-      alias($._doctype, 'doctype'),
-      /[^>]+/,
-      '>',
-    ),
+    doctype: ($) => seq("<!", alias($._doctype, "doctype"), /[^>]+/, ">"),
 
-    _doctype: _ => /[Dd][Oo][Cc][Tt][Yy][Pp][Ee]/,
+    _doctype: (_) => /[Dd][Oo][Cc][Tt][Yy][Pp][Ee]/,
 
-    _node: $ => choice(
-      $.doctype,
-      $.comment,
-      $.entity,
-      $.text,
-      $.element,
-      $.script_element,
-      $.style_element,
-      $.erroneous_end_tag,
-    ),
+    _node: ($) =>
+      choice($.doctype, $.comment, $.entity, $.text, $.element, $.script_element, $.style_element, $.erroneous_end_tag),
 
-    element: $ => choice(
-      seq(
-        $.start_tag,
-        repeat($._node),
-        choice($.end_tag, $._implicit_end_tag),
+    element: ($) =>
+      choice(
+        seq($.start_tag, repeat($._node), choice($.end_tag, $._implicit_end_tag)),
+        // `<title>` and `<textarea>` hold text and character references only.
+        seq(alias($.rcdata_start_tag, $.start_tag), repeat(choice(alias($._rcdata_text, $.text), $.entity)), $.end_tag),
+        $.self_closing_tag,
       ),
-      // `<title>` and `<textarea>` hold text and character references only.
-      seq(
-        alias($.rcdata_start_tag, $.start_tag),
-        repeat(choice(alias($._rcdata_text, $.text), $.entity)),
-        $.end_tag,
-      ),
-      $.self_closing_tag,
-    ),
 
-    script_element: $ => seq(
-      alias($.script_start_tag, $.start_tag),
-      optional($.raw_text),
-      $.end_tag,
-    ),
+    script_element: ($) => seq(alias($.script_start_tag, $.start_tag), optional($.raw_text), $.end_tag),
 
-    style_element: $ => seq(
-      alias($.style_start_tag, $.start_tag),
-      optional($.raw_text),
-      $.end_tag,
-    ),
+    style_element: ($) => seq(alias($.style_start_tag, $.start_tag), optional($.raw_text), $.end_tag),
 
-    start_tag: $ => seq(
-      '<',
-      alias($._start_tag_name, $.tag_name),
-      repeat($.attribute),
-      '>',
-    ),
+    start_tag: ($) => seq("<", alias($._start_tag_name, $.tag_name), repeat($.attribute), ">"),
 
-    script_start_tag: $ => seq(
-      '<',
-      alias($._script_start_tag_name, $.tag_name),
-      repeat($.attribute),
-      '>',
-    ),
+    script_start_tag: ($) => seq("<", alias($._script_start_tag_name, $.tag_name), repeat($.attribute), ">"),
 
-    style_start_tag: $ => seq(
-      '<',
-      alias($._style_start_tag_name, $.tag_name),
-      repeat($.attribute),
-      '>',
-    ),
+    style_start_tag: ($) => seq("<", alias($._style_start_tag_name, $.tag_name), repeat($.attribute), ">"),
 
-    rcdata_start_tag: $ => seq(
-      '<',
-      alias($._rcdata_start_tag_name, $.tag_name),
-      repeat($.attribute),
-      '>',
-    ),
+    rcdata_start_tag: ($) => seq("<", alias($._rcdata_start_tag_name, $.tag_name), repeat($.attribute), ">"),
 
-    self_closing_tag: $ => seq(
-      '<',
-      alias(choice($._start_tag_name, $._rcdata_start_tag_name), $.tag_name),
-      repeat($.attribute),
-      '/>',
-    ),
+    self_closing_tag: ($) =>
+      seq("<", alias(choice($._start_tag_name, $._rcdata_start_tag_name), $.tag_name), repeat($.attribute), "/>"),
 
-    end_tag: $ => seq(
-      '</',
-      alias($._end_tag_name, $.tag_name),
-      '>',
-    ),
+    end_tag: ($) => seq("</", alias($._end_tag_name, $.tag_name), ">"),
 
-    erroneous_end_tag: $ => seq(
-      '</',
-      $.erroneous_end_tag_name,
-      '>',
-    ),
+    erroneous_end_tag: ($) => seq("</", $.erroneous_end_tag_name, ">"),
 
-    attribute: $ => seq(
-      $.attribute_name,
-      optional(seq(
-        '=',
-        choice(
-          $.attribute_value,
-          $.quoted_attribute_value,
-        ),
-      )),
-    ),
+    attribute: ($) => seq($.attribute_name, optional(seq("=", choice($.attribute_value, $.quoted_attribute_value)))),
 
-    attribute_name: _ => /[^<>"'/=\s]+/,
+    // Not starting with `&`, which continues an unquoted value.
+    attribute_name: (_) => /[^<>"'/=\s&][^<>"'/=\s]*/,
 
     // An unquoted value runs to whitespace or `>`.
-    attribute_value: $ => seq(
-      choice(
-        /[^<>"'=\s&][^>\s&]*/,
-        '&',
-        alias(token(ATTRIBUTE_ENTITY), $.entity),
+    attribute_value: ($) =>
+      seq(
+        choice(/[^<>"'=\s&][^>\s&]*/, "&", alias(token(ATTRIBUTE_ENTITY), $.entity)),
+        // Lexical precedence: these must win over the longer attribute name that could start at the same place.
+        repeat(
+          choice(
+            token.immediate(prec(1, /[^>\s&]+/)),
+            token.immediate(prec(1, "&")),
+            alias(token.immediate(prec(1, ATTRIBUTE_ENTITY)), $.entity),
+          ),
+        ),
       ),
-      repeat(choice(
-        token.immediate(/[^>\s&]+/),
-        token.immediate('&'),
-        alias(token.immediate(ATTRIBUTE_ENTITY), $.entity),
-      )),
-    ),
 
     // An entity can be named, numeric (decimal), or numeric (hexacecimal). The
     // longest entity name is 31 characters long, and the HTML spec says that
     // no more will ever be added.
-    entity: _ => /&(#([xX][0-9a-fA-F]{1,6}|[0-9]{1,7})|[A-Za-z][A-Za-z0-9]{0,31});?/,
+    entity: (_) => /&(#([xX][0-9a-fA-F]{1,6}|[0-9]{1,7})|[A-Za-z][A-Za-z0-9]{0,31});?/,
 
-    quoted_attribute_value: $ => choice(
-      seq('\'', optional(alias($._single_quoted_value, $.attribute_value)), '\''),
-      seq('"', optional(alias($._double_quoted_value, $.attribute_value)), '"'),
-    ),
+    quoted_attribute_value: ($) =>
+      choice(
+        seq("'", optional(alias($._single_quoted_value, $.attribute_value)), "'"),
+        seq('"', optional(alias($._double_quoted_value, $.attribute_value)), '"'),
+      ),
 
-    _single_quoted_value: $ => repeat1(choice(
-      token.immediate(/[^'&]+/),
-      token.immediate('&'),
-      alias(token.immediate(ATTRIBUTE_ENTITY), $.entity),
-    )),
+    _single_quoted_value: ($) =>
+      repeat1(
+        choice(token.immediate(/[^'&]+/), token.immediate("&"), alias(token.immediate(ATTRIBUTE_ENTITY), $.entity)),
+      ),
 
-    _double_quoted_value: $ => repeat1(choice(
-      token.immediate(/[^"&]+/),
-      token.immediate('&'),
-      alias(token.immediate(ATTRIBUTE_ENTITY), $.entity),
-    )),
+    _double_quoted_value: ($) =>
+      repeat1(
+        choice(token.immediate(/[^"&]+/), token.immediate("&"), alias(token.immediate(ATTRIBUTE_ENTITY), $.entity)),
+      ),
 
     // Text keeps the whitespace around it; whitespace alone is not text. An `&` that cannot start a character
     // reference is text.
-    text: _ => choice(
-      token(/\s*([^<&\s]|&[^A-Za-z#<&])([^<&]|&[^A-Za-z#<&])*/),
-      '&',
-    ),
+    text: (_) => choice(token(/\s*([^<&\s]|&([^A-Za-z#<&]|#[^0-9xX<&]))([^<&]|&([^A-Za-z#<&]|#[^0-9xX<&]))*/), "&"),
   },
 });
