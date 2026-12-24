@@ -1,3 +1,9 @@
+// Grammars that extend HTML include this file. Before including it they may define:
+//   HTML_CASE_SENSITIVE_TAGS    keep the case of tag names, so `<Input>` is a component and not a void element
+//   HTML_CUSTOM_START_TAG       supply their own html_start_tag_symbol
+//   HTML_NO_ENTRY_POINTS        supply their own tree_sitter_<name>_external_scanner_* functions
+// Their external tokens follow HTML_TOKEN_COUNT, in the order of the grammar's `externals`.
+
 #include "tag.h"
 #include "tree_sitter/parser.h"
 
@@ -13,13 +19,17 @@ enum TokenType {
     IMPLICIT_END_TAG,
     RAW_TEXT,
     COMMENT,
+    RCDATA_START_TAG_NAME,
+    RCDATA_TEXT,
+    HTML_TOKEN_COUNT,
 };
+
+// Longer names are cut to this, their last four bytes replaced by a hash of the whole name.
+#define MAX_TAG_NAME_LENGTH UINT8_MAX
 
 typedef struct {
     Array(Tag) tags;
 } Scanner;
-
-#define MAX(a, b) ((a) > (b) ? (a) : (b))
 
 static inline void advance(TSLexer *lexer) { lexer->advance(lexer, false); }
 
@@ -37,15 +47,17 @@ static unsigned serialize(Scanner *scanner, char *buffer) {
         Tag tag = scanner->tags.contents[serialized_tag_count];
         if (tag.type == CUSTOM) {
             unsigned name_length = tag.custom_tag_name.size;
-            if (name_length > UINT8_MAX) {
-                name_length = UINT8_MAX;
+            if (name_length > MAX_TAG_NAME_LENGTH) {
+                name_length = MAX_TAG_NAME_LENGTH;
             }
             if (size + 2 + name_length >= TREE_SITTER_SERIALIZATION_BUFFER_SIZE) {
                 break;
             }
             buffer[size++] = (char)tag.type;
             buffer[size++] = (char)name_length;
-            strncpy(&buffer[size], tag.custom_tag_name.contents, name_length);
+            if (name_length > 0) {
+                memcpy(&buffer[size], tag.custom_tag_name.contents, name_length);
+            }
             size += name_length;
         } else {
             if (size + 1 >= TREE_SITTER_SERIALIZATION_BUFFER_SIZE) {
@@ -81,13 +93,15 @@ static void deserialize(Scanner *scanner, const char *buffer, unsigned length) {
             unsigned iter = 0;
             for (iter = 0; iter < serialized_tag_count; iter++) {
                 Tag tag = tag_new();
-                tag.type = (TagType)buffer[size++];
+                tag.type = (TagType)(uint8_t)buffer[size++];
                 if (tag.type == CUSTOM) {
                     uint16_t name_length = (uint8_t)buffer[size++];
-                    array_reserve(&tag.custom_tag_name, name_length);
-                    tag.custom_tag_name.size = name_length;
-                    memcpy(tag.custom_tag_name.contents, &buffer[size], name_length);
-                    size += name_length;
+                    if (name_length > 0) {
+                        array_reserve(&tag.custom_tag_name, name_length);
+                        tag.custom_tag_name.size = name_length;
+                        memcpy(tag.custom_tag_name.contents, &buffer[size], name_length);
+                        size += name_length;
+                    }
                 }
                 array_push(&scanner->tags, tag);
             }
@@ -100,13 +114,83 @@ static void deserialize(Scanner *scanner, const char *buffer, unsigned length) {
     }
 }
 
+static bool is_tag_name_char(int32_t c) {
+    return iswalnum(c) || c == '-' || c == ':' || c == '.' || c == '_' || (c >= 0x80 && !iswspace(c));
+}
+
+static void push_utf8(String *string, int32_t c) {
+    if (c < 0x80) {
+        array_push(string, (char)c);
+    } else if (c < 0x800) {
+        array_push(string, (char)(0xC0 | (c >> 6)));
+        array_push(string, (char)(0x80 | (c & 0x3F)));
+    } else if (c < 0x10000) {
+        array_push(string, (char)(0xE0 | (c >> 12)));
+        array_push(string, (char)(0x80 | ((c >> 6) & 0x3F)));
+        array_push(string, (char)(0x80 | (c & 0x3F)));
+    } else {
+        array_push(string, (char)(0xF0 | ((c >> 18) & 0x07)));
+        array_push(string, (char)(0x80 | ((c >> 12) & 0x3F)));
+        array_push(string, (char)(0x80 | ((c >> 6) & 0x3F)));
+        array_push(string, (char)(0x80 | (c & 0x3F)));
+    }
+}
+
+// HTML folds the case of ASCII letters only.
 static String scan_tag_name(TSLexer *lexer) {
     String tag_name = array_new();
-    while (iswalnum(lexer->lookahead) || lexer->lookahead == '-' || lexer->lookahead == ':') {
-        array_push(&tag_name, towupper(lexer->lookahead));
+    uint32_t hash = 2166136261U;
+    // A name starts with a letter or digit; `<-` and `<.` are not tags.
+    if (!iswalnum(lexer->lookahead)) {
+        return tag_name;
+    }
+    while (is_tag_name_char(lexer->lookahead)) {
+        int32_t c = lexer->lookahead;
+#ifndef HTML_CASE_SENSITIVE_TAGS
+        if (c >= 'a' && c <= 'z') {
+            c -= 'a' - 'A';
+        }
+#endif
+        hash = (hash ^ (uint32_t)c) * 16777619U;
+        if (tag_name.size <= MAX_TAG_NAME_LENGTH) {
+            push_utf8(&tag_name, c);
+        }
         advance(lexer);
     }
+    if (tag_name.size > MAX_TAG_NAME_LENGTH) {
+        tag_name.size = MAX_TAG_NAME_LENGTH - sizeof(hash);
+        for (unsigned i = 0; i < sizeof(hash); i++) {
+            array_push(&tag_name, (char)(hash >> (8 * i)));
+        }
+    }
     return tag_name;
+}
+
+// The tag a scanned name stands for; takes ownership of the name.
+static Tag tag_for_scanned_name(String name) {
+#ifdef HTML_CASE_SENSITIVE_TAGS
+    // Only an all-lowercase name is an HTML element; `<Input>` is a component.
+    String upper = array_new();
+    for (unsigned i = 0; i < name.size; i++) {
+        char c = name.contents[i];
+        if (c >= 'A' && c <= 'Z') {
+            break;
+        }
+        array_push(&upper, c >= 'a' && c <= 'z' ? (char)(c - 'a' + 'A') : c);
+    }
+    TagType type = upper.size == name.size ? tag_type_for_name(&upper) : CUSTOM;
+    array_delete(&upper);
+    Tag tag = tag_new();
+    tag.type = type;
+    if (type == CUSTOM) {
+        tag.custom_tag_name = name;
+    } else {
+        array_delete(&name);
+    }
+    return tag;
+#else
+    return tag_for_name(name);
+#endif
 }
 
 static bool scan_comment(TSLexer *lexer) {
@@ -120,7 +204,7 @@ static bool scan_comment(TSLexer *lexer) {
     advance(lexer);
 
     unsigned dashes = 0;
-    while (lexer->lookahead) {
+    while (!lexer->eof(lexer)) {
         switch (lexer->lookahead) {
             case '-':
                 ++dashes;
@@ -132,6 +216,8 @@ static bool scan_comment(TSLexer *lexer) {
                     lexer->mark_end(lexer);
                     return true;
                 }
+                dashes = 0;
+                break;
             default:
                 dashes = 0;
         }
@@ -140,32 +226,119 @@ static bool scan_comment(TSLexer *lexer) {
     return false;
 }
 
+// Consumes `name`, given in capitals, and reports whether a tag name ends right after it.
+static bool scan_delimiter_name(TSLexer *lexer, const char *name) {
+    for (; *name; name++) {
+        if ((int32_t)towupper(lexer->lookahead) != *name) {
+            return false;
+        }
+        advance(lexer);
+    }
+    return lexer->eof(lexer) || iswspace(lexer->lookahead) || lexer->lookahead == '/' || lexer->lookahead == '>';
+}
+
+// The content of a script, style or other raw text element. In a script, `<!--` starts the escaped state and a
+// `<script` inside that the double escaped state, where `</script` does not close the element.
 static bool scan_raw_text(Scanner *scanner, TSLexer *lexer) {
     if (scanner->tags.size == 0) {
         return false;
     }
 
-    lexer->mark_end(lexer);
+    TagType type = array_back(&scanner->tags)->type;
+    const char *name = type == SCRIPT ? "SCRIPT" : type == STYLE ? "STYLE" : "TEMPLATE";
+    enum { DATA_STATE, ESCAPED_STATE, DOUBLE_ESCAPED_STATE } state = DATA_STATE;
+    unsigned dashes = 0;
 
-    const char *end_delimiter = array_back(&scanner->tags)->type == SCRIPT ? "</SCRIPT" : "</STYLE";
-
-    unsigned delimiter_index = 0;
-    while (lexer->lookahead) {
-        if (towupper(lexer->lookahead) == end_delimiter[delimiter_index]) {
-            delimiter_index++;
-            if (delimiter_index == strlen(end_delimiter)) {
-                break;
-            }
-            advance(lexer);
-        } else {
-            delimiter_index = 0;
-            advance(lexer);
+    lexer->result_symbol = RAW_TEXT;
+    while (!lexer->eof(lexer)) {
+        if (lexer->lookahead == '<') {
             lexer->mark_end(lexer);
+            advance(lexer);
+            dashes = 0;
+            if (lexer->lookahead == '/') {
+                advance(lexer);
+                if (scan_delimiter_name(lexer, name)) {
+                    if (state != DOUBLE_ESCAPED_STATE) {
+                        return true;
+                    }
+                    state = ESCAPED_STATE;
+                }
+            } else if (type == SCRIPT && state == ESCAPED_STATE) {
+                if (scan_delimiter_name(lexer, name)) {
+                    state = DOUBLE_ESCAPED_STATE;
+                }
+            } else if (type == SCRIPT && state == DATA_STATE && lexer->lookahead == '!') {
+                advance(lexer);
+                if (lexer->lookahead == '-') {
+                    advance(lexer);
+                    if (lexer->lookahead == '-') {
+                        advance(lexer);
+                        state = ESCAPED_STATE;
+                        dashes = 2;
+                    }
+                }
+            }
+            continue;
+        }
+        if (lexer->lookahead == '>' && dashes >= 2) {
+            state = DATA_STATE;
+        }
+        dashes = lexer->lookahead == '-' ? dashes + 1 : 0;
+        advance(lexer);
+    }
+
+    lexer->mark_end(lexer);
+    return true;
+}
+
+// One run of text in `<title>` or `<textarea>`, up to a character reference or the end tag.
+static bool scan_rcdata_text(Scanner *scanner, TSLexer *lexer) {
+    if (scanner->tags.size == 0) {
+        return false;
+    }
+
+    const char *name = array_back(&scanner->tags)->type == TITLE ? "TITLE" : "TEXTAREA";
+    bool has_text = false;
+
+    lexer->result_symbol = RCDATA_TEXT;
+    while (!lexer->eof(lexer)) {
+        if (lexer->lookahead == '<') {
+            lexer->mark_end(lexer);
+            advance(lexer);
+            if (lexer->lookahead == '/') {
+                advance(lexer);
+                if (scan_delimiter_name(lexer, name)) {
+                    return has_text;
+                }
+            }
+            has_text = true;
+        } else if (lexer->lookahead == '&') {
+            lexer->mark_end(lexer);
+            advance(lexer);
+            if (iswalpha(lexer->lookahead)) {
+                return has_text;
+            }
+            if (lexer->lookahead == '#') {
+                advance(lexer);
+                if (iswdigit(lexer->lookahead)) {
+                    return has_text;
+                }
+                if (lexer->lookahead == 'x' || lexer->lookahead == 'X') {
+                    advance(lexer);
+                    if (iswxdigit(lexer->lookahead)) {
+                        return has_text;
+                    }
+                }
+            }
+            has_text = true;
+        } else {
+            has_text = has_text || !iswspace(lexer->lookahead);
+            advance(lexer);
         }
     }
 
-    lexer->result_symbol = RAW_TEXT;
-    return true;
+    lexer->mark_end(lexer);
+    return has_text;
 }
 
 static void pop_tag(Scanner *scanner) {
@@ -194,7 +367,7 @@ static bool scan_implicit_end_tag(Scanner *scanner, TSLexer *lexer) {
         return false;
     }
 
-    Tag next_tag = tag_for_name(tag_name);
+    Tag next_tag = tag_for_scanned_name(tag_name);
 
     if (is_closing_tag) {
         // The tag correctly closes the topmost element on the stack
@@ -206,7 +379,7 @@ static bool scan_implicit_end_tag(Scanner *scanner, TSLexer *lexer) {
         // Otherwise, dig deeper and queue implicit end tags (to be nice in
         // the case of malformed HTML)
         for (unsigned i = scanner->tags.size; i > 0; i--) {
-            if (scanner->tags.contents[i - 1].type == next_tag.type) {
+            if (tag_eq(&scanner->tags.contents[i - 1], &next_tag)) {
                 pop_tag(scanner);
                 lexer->result_symbol = IMPLICIT_END_TAG;
                 tag_free(&next_tag);
@@ -230,26 +403,34 @@ static bool scan_implicit_end_tag(Scanner *scanner, TSLexer *lexer) {
     return false;
 }
 
-static bool scan_start_tag_name(Scanner *scanner, TSLexer *lexer) {
+#ifndef HTML_CUSTOM_START_TAG
+static TSSymbol html_start_tag_symbol(const Tag *tag, TSLexer *lexer, const bool *valid_symbols) {
+    (void)lexer;
+    switch (tag->type) {
+        case SCRIPT:
+            return SCRIPT_START_TAG_NAME;
+        case STYLE:
+            return STYLE_START_TAG_NAME;
+        case TITLE:
+        case TEXTAREA:
+            return valid_symbols[RCDATA_START_TAG_NAME] ? RCDATA_START_TAG_NAME : START_TAG_NAME;
+        default:
+            return START_TAG_NAME;
+    }
+}
+#endif
+
+static bool scan_start_tag_name(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
     String tag_name = scan_tag_name(lexer);
     if (tag_name.size == 0) {
         array_delete(&tag_name);
         return false;
     }
 
-    Tag tag = tag_for_name(tag_name);
+    Tag tag = tag_for_scanned_name(tag_name);
     array_push(&scanner->tags, tag);
-    switch (tag.type) {
-        case SCRIPT:
-            lexer->result_symbol = SCRIPT_START_TAG_NAME;
-            break;
-        case STYLE:
-            lexer->result_symbol = STYLE_START_TAG_NAME;
-            break;
-        default:
-            lexer->result_symbol = START_TAG_NAME;
-            break;
-    }
+    lexer->mark_end(lexer);
+    lexer->result_symbol = html_start_tag_symbol(&tag, lexer, valid_symbols);
     return true;
 }
 
@@ -261,7 +442,7 @@ static bool scan_end_tag_name(Scanner *scanner, TSLexer *lexer) {
         return false;
     }
 
-    Tag tag = tag_for_name(tag_name);
+    Tag tag = tag_for_scanned_name(tag_name);
     if (scanner->tags.size > 0 && tag_eq(array_back(&scanner->tags), &tag)) {
         pop_tag(scanner);
         lexer->result_symbol = END_TAG_NAME;
@@ -291,18 +472,25 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
         return scan_raw_text(scanner, lexer);
     }
 
+    if (valid_symbols[RCDATA_TEXT] && !valid_symbols[START_TAG_NAME]) {
+        return scan_rcdata_text(scanner, lexer);
+    }
+
+    // A void element ends right after its start tag, unless its own end tag follows.
+    bool in_void_element = valid_symbols[IMPLICIT_END_TAG] && !valid_symbols[SELF_CLOSING_TAG_DELIMITER] &&
+                           scanner->tags.size > 0 && tag_is_void(array_back(&scanner->tags));
+    if (in_void_element) {
+        lexer->mark_end(lexer);
+    }
+
     while (iswspace(lexer->lookahead)) {
         skip(lexer);
     }
 
-    // Close void elements when followed by text or other non-tag content.
-    // The '<' case handles element/comment siblings separately below.
-    if (lexer->lookahead != '<' && lexer->lookahead != '\0' &&
-        valid_symbols[IMPLICIT_END_TAG] && !valid_symbols[SELF_CLOSING_TAG_DELIMITER]) {
-        Tag *parent = scanner->tags.size == 0 ? NULL : array_back(&scanner->tags);
-        if (parent && tag_is_void(parent)) {
-            return scan_implicit_end_tag(scanner, lexer);
-        }
+    if (in_void_element && lexer->lookahead != '<' && !lexer->eof(lexer)) {
+        pop_tag(scanner);
+        lexer->result_symbol = IMPLICIT_END_TAG;
+        return true;
     }
 
     switch (lexer->lookahead) {
@@ -310,20 +498,14 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
             lexer->mark_end(lexer);
             advance(lexer);
 
-            // Close void elements before scanning comments or child elements,
-            // so that subsequent nodes become siblings, not children.
-            // Skip this when the next char is '/' (closing tag like </input>),
-            // since explicit end tags for void elements should still be accepted.
-            if (valid_symbols[IMPLICIT_END_TAG] && lexer->lookahead != '/') {
-                Tag *parent = scanner->tags.size == 0 ? NULL : array_back(&scanner->tags);
-                if (parent && tag_is_void(parent)) {
-                    return scan_implicit_end_tag(scanner, lexer);
-                }
-            }
-
             if (lexer->lookahead == '!') {
+                if (in_void_element) {
+                    pop_tag(scanner);
+                    lexer->result_symbol = IMPLICIT_END_TAG;
+                    return true;
+                }
                 advance(lexer);
-                return scan_comment(lexer);
+                return valid_symbols[COMMENT] && scan_comment(lexer);
             }
 
             if (valid_symbols[IMPLICIT_END_TAG]) {
@@ -345,7 +527,7 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
 
         default:
             if ((valid_symbols[START_TAG_NAME] || valid_symbols[END_TAG_NAME]) && !valid_symbols[RAW_TEXT]) {
-                return valid_symbols[START_TAG_NAME] ? scan_start_tag_name(scanner, lexer)
+                return valid_symbols[START_TAG_NAME] ? scan_start_tag_name(scanner, lexer, valid_symbols)
                                                      : scan_end_tag_name(scanner, lexer);
             }
     }
@@ -353,31 +535,28 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
     return false;
 }
 
-void *tree_sitter_html_external_scanner_create() {
-    Scanner *scanner = (Scanner *)ts_calloc(1, sizeof(Scanner));
-    return scanner;
-}
-
-bool tree_sitter_html_external_scanner_scan(void *payload, TSLexer *lexer, const bool *valid_symbols) {
-    Scanner *scanner = (Scanner *)payload;
-    return scan(scanner, lexer, valid_symbols);
-}
-
-unsigned tree_sitter_html_external_scanner_serialize(void *payload, char *buffer) {
-    Scanner *scanner = (Scanner *)payload;
-    return serialize(scanner, buffer);
-}
-
-void tree_sitter_html_external_scanner_deserialize(void *payload, const char *buffer, unsigned length) {
-    Scanner *scanner = (Scanner *)payload;
-    deserialize(scanner, buffer, length);
-}
-
-void tree_sitter_html_external_scanner_destroy(void *payload) {
-    Scanner *scanner = (Scanner *)payload;
+static void destroy(Scanner *scanner) {
     for (unsigned i = 0; i < scanner->tags.size; i++) {
         tag_free(&scanner->tags.contents[i]);
     }
     array_delete(&scanner->tags);
     ts_free(scanner);
 }
+
+#ifndef HTML_NO_ENTRY_POINTS
+void *tree_sitter_html_external_scanner_create() { return ts_calloc(1, sizeof(Scanner)); }
+
+bool tree_sitter_html_external_scanner_scan(void *payload, TSLexer *lexer, const bool *valid_symbols) {
+    return scan((Scanner *)payload, lexer, valid_symbols);
+}
+
+unsigned tree_sitter_html_external_scanner_serialize(void *payload, char *buffer) {
+    return serialize((Scanner *)payload, buffer);
+}
+
+void tree_sitter_html_external_scanner_deserialize(void *payload, const char *buffer, unsigned length) {
+    deserialize((Scanner *)payload, buffer, length);
+}
+
+void tree_sitter_html_external_scanner_destroy(void *payload) { destroy((Scanner *)payload); }
+#endif

@@ -4,6 +4,7 @@
 (attribute_name) @attribute
 (attribute_value) @string
 (comment) @comment
+(entity) @string.escape
 
 [
   "<"

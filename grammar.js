@@ -8,11 +8,14 @@
 /// <reference types="tree-sitter-cli/dsl" />
 // @ts-check
 
+// A character reference inside an attribute value. A named one needs its `;` there, so that the `&y=` of a query
+// string stays text.
+const ATTRIBUTE_ENTITY = /&(#([xX][0-9a-fA-F]{1,6}|[0-9]{1,7});?|[A-Za-z][A-Za-z0-9]{0,31};)/;
+
 module.exports = grammar({
   name: 'html',
 
-  extras: $ => [
-    $.comment,
+  extras: _ => [
     /\s+/,
   ],
 
@@ -26,6 +29,8 @@ module.exports = grammar({
     $._implicit_end_tag,
     $.raw_text,
     $.comment,
+    $._rcdata_start_tag_name,
+    $._rcdata_text,
   ],
 
   rules: {
@@ -42,6 +47,7 @@ module.exports = grammar({
 
     _node: $ => choice(
       $.doctype,
+      $.comment,
       $.entity,
       $.text,
       $.element,
@@ -55,6 +61,12 @@ module.exports = grammar({
         $.start_tag,
         repeat($._node),
         choice($.end_tag, $._implicit_end_tag),
+      ),
+      // `<title>` and `<textarea>` hold text and character references only.
+      seq(
+        alias($.rcdata_start_tag, $.start_tag),
+        repeat(choice(alias($._rcdata_text, $.text), $.entity)),
+        $.end_tag,
       ),
       $.self_closing_tag,
     ),
@@ -92,9 +104,16 @@ module.exports = grammar({
       '>',
     ),
 
+    rcdata_start_tag: $ => seq(
+      '<',
+      alias($._rcdata_start_tag_name, $.tag_name),
+      repeat($.attribute),
+      '>',
+    ),
+
     self_closing_tag: $ => seq(
       '<',
-      alias($._start_tag_name, $.tag_name),
+      alias(choice($._start_tag_name, $._rcdata_start_tag_name), $.tag_name),
       repeat($.attribute),
       '/>',
     ),
@@ -124,18 +143,47 @@ module.exports = grammar({
 
     attribute_name: _ => /[^<>"'/=\s]+/,
 
-    attribute_value: _ => /[^<>"'=\s][^>\s]*/,
-
-    // An entity can be named, numeric (decimal), or numeric (hexacecimal). The
-    // longest entity name is 29 characters long, and the HTML spec says that
-    // no more will ever be added.
-    entity: _ => /&(#([xX][0-9a-fA-F]{1,6}|[0-9]{1,5})|[A-Za-z]{1,30});?/,
-
-    quoted_attribute_value: $ => choice(
-      seq('\'', optional(alias(/[^']+/, $.attribute_value)), '\''),
-      seq('"', optional(alias(/[^"]+/, $.attribute_value)), '"'),
+    // An unquoted value runs to whitespace or `>`.
+    attribute_value: $ => seq(
+      choice(
+        /[^<>"'=\s&][^>\s&]*/,
+        '&',
+        alias(token(ATTRIBUTE_ENTITY), $.entity),
+      ),
+      repeat(choice(
+        token.immediate(/[^>\s&]+/),
+        token.immediate('&'),
+        alias(token.immediate(ATTRIBUTE_ENTITY), $.entity),
+      )),
     ),
 
-    text: _ => /[^<&\s]([^<&]*[^<&\s])?/,
+    // An entity can be named, numeric (decimal), or numeric (hexacecimal). The
+    // longest entity name is 31 characters long, and the HTML spec says that
+    // no more will ever be added.
+    entity: _ => /&(#([xX][0-9a-fA-F]{1,6}|[0-9]{1,7})|[A-Za-z][A-Za-z0-9]{0,31});?/,
+
+    quoted_attribute_value: $ => choice(
+      seq('\'', optional(alias($._single_quoted_value, $.attribute_value)), '\''),
+      seq('"', optional(alias($._double_quoted_value, $.attribute_value)), '"'),
+    ),
+
+    _single_quoted_value: $ => repeat1(choice(
+      token.immediate(/[^'&]+/),
+      token.immediate('&'),
+      alias(token.immediate(ATTRIBUTE_ENTITY), $.entity),
+    )),
+
+    _double_quoted_value: $ => repeat1(choice(
+      token.immediate(/[^"&]+/),
+      token.immediate('&'),
+      alias(token.immediate(ATTRIBUTE_ENTITY), $.entity),
+    )),
+
+    // Text keeps the whitespace around it; whitespace alone is not text. An `&` that cannot start a character
+    // reference is text.
+    text: _ => choice(
+      token(/\s*([^<&\s]|&[^A-Za-z#<&])([^<&]|&[^A-Za-z#<&])*/),
+      '&',
+    ),
   },
 });
