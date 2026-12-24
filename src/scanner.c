@@ -1,6 +1,7 @@
 // Grammars that extend HTML include this file. Before including it they may define:
 //   HTML_CASE_SENSITIVE_TAGS    keep the case of tag names, so `<Input>` is a component and not a void element
-//   HTML_CUSTOM_START_TAG       supply their own html_start_tag_symbol
+//   HTML_ANY_CASE_END_TAGS      with case-sensitive names, let `</Div>` close `<div>`
+//   HTML_CUSTOM_START_TAG       define html_start_tag_symbol themselves, after including this file
 //   HTML_NO_ENTRY_POINTS        supply their own tree_sitter_<name>_external_scanner_* functions
 // Their external tokens follow HTML_TOKEN_COUNT, in the order of the grammar's `externals`.
 
@@ -346,6 +347,35 @@ static void pop_tag(Scanner *scanner) {
     tag_free(&popped_tag);
 }
 
+// Whether a name of an end tag closes an open element.
+static bool end_tag_closes(const Tag *open, const Tag *end) {
+#ifdef HTML_ANY_CASE_END_TAGS
+    String folded[2] = {array_new(), array_new()};
+    TagType types[2];
+    const Tag *tags[2] = {open, end};
+    for (unsigned t = 0; t < 2; t++) {
+        for (unsigned i = 0; tags[t]->type == CUSTOM && i < tags[t]->custom_tag_name.size; i++) {
+            char c = tags[t]->custom_tag_name.contents[i];
+            array_push(&folded[t], c >= 'a' && c <= 'z' ? (char)(c - 'a' + 'A') : c);
+        }
+        types[t] = tags[t]->type == CUSTOM ? tag_type_for_name(&folded[t]) : tags[t]->type;
+    }
+    bool closes = types[0] == types[1] && (types[0] != CUSTOM || (folded[0].size == folded[1].size &&
+                  (folded[0].size == 0 || memcmp(folded[0].contents, folded[1].contents, folded[0].size) == 0)));
+    array_delete(&folded[0]);
+    array_delete(&folded[1]);
+    return closes;
+#else
+    return tag_eq(open, end);
+#endif
+}
+
+// Whether the innermost element is a void one whose start tag has ended.
+static bool in_void_element(const Scanner *scanner, const bool *valid_symbols) {
+    return valid_symbols[IMPLICIT_END_TAG] && !valid_symbols[SELF_CLOSING_TAG_DELIMITER] && scanner->tags.size > 0 &&
+           tag_is_void(&scanner->tags.contents[scanner->tags.size - 1]);
+}
+
 static bool scan_implicit_end_tag(Scanner *scanner, TSLexer *lexer) {
     Tag *parent = scanner->tags.size == 0 ? NULL : array_back(&scanner->tags);
 
@@ -371,7 +401,7 @@ static bool scan_implicit_end_tag(Scanner *scanner, TSLexer *lexer) {
 
     if (is_closing_tag) {
         // The tag correctly closes the topmost element on the stack
-        if (scanner->tags.size > 0 && tag_eq(array_back(&scanner->tags), &next_tag)) {
+        if (scanner->tags.size > 0 && end_tag_closes(array_back(&scanner->tags), &next_tag)) {
             tag_free(&next_tag);
             return false;
         }
@@ -379,7 +409,7 @@ static bool scan_implicit_end_tag(Scanner *scanner, TSLexer *lexer) {
         // Otherwise, dig deeper and queue implicit end tags (to be nice in
         // the case of malformed HTML)
         for (unsigned i = scanner->tags.size; i > 0; i--) {
-            if (tag_eq(&scanner->tags.contents[i - 1], &next_tag)) {
+            if (end_tag_closes(&scanner->tags.contents[i - 1], &next_tag)) {
                 pop_tag(scanner);
                 lexer->result_symbol = IMPLICIT_END_TAG;
                 tag_free(&next_tag);
@@ -402,6 +432,8 @@ static bool scan_implicit_end_tag(Scanner *scanner, TSLexer *lexer) {
     tag_free(&next_tag);
     return false;
 }
+
+static TSSymbol html_start_tag_symbol(const Tag *tag, TSLexer *lexer, const bool *valid_symbols);
 
 #ifndef HTML_CUSTOM_START_TAG
 static TSSymbol html_start_tag_symbol(const Tag *tag, TSLexer *lexer, const bool *valid_symbols) {
@@ -443,7 +475,7 @@ static bool scan_end_tag_name(Scanner *scanner, TSLexer *lexer) {
     }
 
     Tag tag = tag_for_scanned_name(tag_name);
-    if (scanner->tags.size > 0 && tag_eq(array_back(&scanner->tags), &tag)) {
+    if (scanner->tags.size > 0 && end_tag_closes(array_back(&scanner->tags), &tag)) {
         pop_tag(scanner);
         lexer->result_symbol = END_TAG_NAME;
     } else {
@@ -477,9 +509,8 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
     }
 
     // A void element ends right after its start tag, unless its own end tag follows.
-    bool in_void_element = valid_symbols[IMPLICIT_END_TAG] && !valid_symbols[SELF_CLOSING_TAG_DELIMITER] &&
-                           scanner->tags.size > 0 && tag_is_void(array_back(&scanner->tags));
-    if (in_void_element) {
+    bool is_void = in_void_element(scanner, valid_symbols);
+    if (is_void) {
         lexer->mark_end(lexer);
     }
 
@@ -487,7 +518,7 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
         skip(lexer);
     }
 
-    if (in_void_element && lexer->lookahead != '<' && !lexer->eof(lexer)) {
+    if (is_void && lexer->lookahead != '<' && !lexer->eof(lexer)) {
         pop_tag(scanner);
         lexer->result_symbol = IMPLICIT_END_TAG;
         return true;
@@ -499,7 +530,7 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
             advance(lexer);
 
             if (lexer->lookahead == '!') {
-                if (in_void_element) {
+                if (is_void) {
                     pop_tag(scanner);
                     lexer->result_symbol = IMPLICIT_END_TAG;
                     return true;
