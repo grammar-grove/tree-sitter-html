@@ -88,10 +88,6 @@
       "type": "PATTERN",
       "value": "<\\?([^?<]|\\?+[^?<>])*\\?+>"
     },
-    "cdata": {
-      "type": "PATTERN",
-      "value": "<!\\[CDATA\\[([^\\]]|\\][^\\]]|\\]\\]+[^\\]>])*\\]\\]+>"
-    },
     "element": {
       "type": "CHOICE",
       "members": [
@@ -747,6 +743,10 @@
     {
       "type": "SYMBOL",
       "name": "_rcdata_text"
+    },
+    {
+      "type": "SYMBOL",
+      "name": "cdata"
     }
   ],
   "inline": [],

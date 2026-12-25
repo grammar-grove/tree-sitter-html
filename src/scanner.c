@@ -22,6 +22,7 @@ enum TokenType {
     COMMENT,
     RCDATA_START_TAG_NAME,
     RCDATA_TEXT,
+    CDATA,
     HTML_TOKEN_COUNT,
 };
 
@@ -217,6 +218,29 @@ static bool scan_comment(TSLexer *lexer) {
         }
         bang = c == '!' && dashes >= 2;
         dashes = c == '-' ? dashes + 1 : 0;
+    }
+    lexer->mark_end(lexer);
+    return true;
+}
+
+// `<![CDATA[ … ]]>` from its `[`. Like a comment, one that is never closed runs to the end of the file.
+static bool scan_cdata(TSLexer *lexer) {
+    for (const char *c = "[CDATA["; *c; c++) {
+        if (lexer->lookahead != *c) {
+            return false;
+        }
+        advance(lexer);
+    }
+
+    lexer->result_symbol = CDATA;
+    unsigned brackets = 0;
+    while (!lexer->eof(lexer)) {
+        int32_t c = lexer->lookahead;
+        advance(lexer);
+        if (c == '>' && brackets >= 2) {
+            break;
+        }
+        brackets = c == ']' ? brackets + 1 : 0;
     }
     lexer->mark_end(lexer);
     return true;
@@ -547,6 +571,9 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
                     return true;
                 }
                 advance(lexer);
+                if (lexer->lookahead == '[') {
+                    return valid_symbols[CDATA] && scan_cdata(lexer);
+                }
                 return valid_symbols[COMMENT] && scan_comment(lexer);
             }
 

@@ -29,6 +29,8 @@ module.exports = grammar({
     $.comment,
     $._rcdata_start_tag_name,
     $._rcdata_text,
+    // `<![CDATA[ … ]]>`, as found in SVG and MathML.
+    $.cdata,
   ],
 
   rules: {
@@ -54,9 +56,6 @@ module.exports = grammar({
 
     // `<?xml … ?>` and `<?php … ?>`. It holds no `<`, so that an unclosed one does not rescan the rest of the file.
     processing_instruction: (_) => /<\?([^?<]|\?+[^?<>])*\?+>/,
-
-    // The text of `<![CDATA[ … ]]>`, as found in SVG and MathML.
-    cdata: (_) => /<!\[CDATA\[([^\]]|\][^\]]|\]\]+[^\]>])*\]\]+>/,
 
     element: ($) =>
       choice(

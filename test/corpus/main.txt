@@ -1065,3 +1065,14 @@ Body closes an open head
 (document
   (element (start_tag (tag_name)) (element (start_tag (tag_name))))
   (element (start_tag (tag_name)) (text) (end_tag (tag_name))))
+
+==================================
+CDATA left open at the end
+==================================
+<p></p>
+<![CDATA[ a ]> <p>
+---
+
+(document
+  (element (start_tag (tag_name)) (end_tag (tag_name)))
+  (cdata))
