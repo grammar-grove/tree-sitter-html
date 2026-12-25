@@ -39,7 +39,24 @@ module.exports = grammar({
     _doctype: (_) => /[Dd][Oo][Cc][Tt][Yy][Pp][Ee]/,
 
     _node: ($) =>
-      choice($.doctype, $.comment, $.entity, $.text, $.element, $.script_element, $.style_element, $.erroneous_end_tag),
+      choice(
+        $.doctype,
+        $.processing_instruction,
+        $.cdata,
+        $.comment,
+        $.entity,
+        $.text,
+        $.element,
+        $.script_element,
+        $.style_element,
+        $.erroneous_end_tag,
+      ),
+
+    // `<?xml … ?>` and `<?php … ?>`. It holds no `<`, so that an unclosed one does not rescan the rest of the file.
+    processing_instruction: (_) => /<\?([^?<]|\?+[^?<>])*\?+>/,
+
+    // The text of `<![CDATA[ … ]]>`, as found in SVG and MathML.
+    cdata: (_) => /<!\[CDATA\[([^\]]|\][^\]]|\]\]+[^\]>])*\]\]+>/,
 
     element: ($) =>
       choice(

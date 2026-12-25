@@ -977,3 +977,91 @@ Void element followed by its end tag and text
     (text)
     (end_tag
       (tag_name))))
+
+==================================
+Comments closed early or oddly
+==================================
+<!-->
+<p>a</p>
+<!--->
+<!-- b --!>
+<p>c</p>
+---
+
+(document
+  (comment)
+  (element (start_tag (tag_name)) (text) (end_tag (tag_name)))
+  (comment)
+  (comment)
+  (element (start_tag (tag_name)) (text) (end_tag (tag_name))))
+
+==================================
+Comment left open at the end
+==================================
+<p></p>
+<!-- a <p>b</p>
+---
+
+(document
+  (element (start_tag (tag_name)) (end_tag (tag_name)))
+  (comment))
+
+==================================
+Processing instruction and CDATA
+==================================
+<?xml version="1.0"?>
+<svg><![CDATA[ a ]] < b ]]></svg>
+---
+
+(document
+  (processing_instruction)
+  (element (start_tag (tag_name)) (cdata) (end_tag (tag_name))))
+
+==================================
+Lists close a paragraph and its parent item
+==================================
+<ul><li><p>a<li>b</ul><p>c<table></table>
+---
+
+(document
+  (element
+    (start_tag (tag_name))
+    (element (start_tag (tag_name)) (element (start_tag (tag_name)) (text)))
+    (element (start_tag (tag_name)) (text))
+    (end_tag (tag_name)))
+  (element (start_tag (tag_name)) (text))
+  (element (start_tag (tag_name)) (end_tag (tag_name))))
+
+==================================
+Omitted option and table section end tags
+==================================
+<select><option>a<option>b</select>
+<table><thead><tr><th>c<tbody><tr><td>d<tfoot></table>
+---
+
+(document
+  (element
+    (start_tag (tag_name))
+    (element (start_tag (tag_name)) (text))
+    (element (start_tag (tag_name)) (text))
+    (end_tag (tag_name)))
+  (element
+    (start_tag (tag_name))
+    (element
+      (start_tag (tag_name))
+      (element (start_tag (tag_name)) (element (start_tag (tag_name)) (text))))
+    (element
+      (start_tag (tag_name))
+      (element (start_tag (tag_name)) (element (start_tag (tag_name)) (text))))
+    (element (start_tag (tag_name)))
+    (end_tag (tag_name))))
+
+==================================
+Body closes an open head
+==================================
+<head><meta><body>a</body>
+---
+
+(document
+  (element (start_tag (tag_name)) (element (start_tag (tag_name))))
+  (element (start_tag (tag_name)) (text) (end_tag (tag_name))))

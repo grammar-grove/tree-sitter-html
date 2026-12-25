@@ -194,6 +194,8 @@ static Tag tag_for_scanned_name(String name) {
 #endif
 }
 
+// A comment ends at `-->` or `--!>`; `<!-->` and `<!--->` are whole comments. As in a browser, one that is never
+// closed runs to the end of the file, which also keeps every `<!--` from rescanning it.
 static bool scan_comment(TSLexer *lexer) {
     if (lexer->lookahead != '-') {
         return false;
@@ -204,27 +206,20 @@ static bool scan_comment(TSLexer *lexer) {
     }
     advance(lexer);
 
-    unsigned dashes = 0;
+    lexer->result_symbol = COMMENT;
+    unsigned dashes = 2;
+    bool bang = false;
     while (!lexer->eof(lexer)) {
-        switch (lexer->lookahead) {
-            case '-':
-                ++dashes;
-                break;
-            case '>':
-                if (dashes >= 2) {
-                    lexer->result_symbol = COMMENT;
-                    advance(lexer);
-                    lexer->mark_end(lexer);
-                    return true;
-                }
-                dashes = 0;
-                break;
-            default:
-                dashes = 0;
-        }
+        int32_t c = lexer->lookahead;
         advance(lexer);
+        if (c == '>' && (dashes >= 2 || bang)) {
+            break;
+        }
+        bang = c == '!' && dashes >= 2;
+        dashes = c == '-' ? dashes + 1 : 0;
     }
-    return false;
+    lexer->mark_end(lexer);
+    return true;
 }
 
 // Consumes `name`, given in capitals, and reports whether a tag name ends right after it.
@@ -347,24 +342,40 @@ static void pop_tag(Scanner *scanner) {
     tag_free(&popped_tag);
 }
 
-// Whether a name of an end tag closes an open element.
+#ifdef HTML_ANY_CASE_END_TAGS
+static char fold_case(char c) { return c >= 'a' && c <= 'z' ? (char)(c - 'a' + 'A') : c; }
+
+static bool names_match(const char *a, const char *b, uint32_t size) {
+    for (uint32_t i = 0; i < size; i++) {
+        if (fold_case(a[i]) != fold_case(b[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+#endif
+
+// Whether a name of an end tag closes an open element. This runs once per open element for a stray end tag, so it
+// does not allocate.
 static bool end_tag_closes(const Tag *open, const Tag *end) {
 #ifdef HTML_ANY_CASE_END_TAGS
-    String folded[2] = {array_new(), array_new()};
-    TagType types[2];
-    const Tag *tags[2] = {open, end};
-    for (unsigned t = 0; t < 2; t++) {
-        for (unsigned i = 0; tags[t]->type == CUSTOM && i < tags[t]->custom_tag_name.size; i++) {
-            char c = tags[t]->custom_tag_name.contents[i];
-            array_push(&folded[t], c >= 'a' && c <= 'z' ? (char)(c - 'a' + 'A') : c);
-        }
-        types[t] = tags[t]->type == CUSTOM ? tag_type_for_name(&folded[t]) : tags[t]->type;
+    if (open->type != CUSTOM && end->type != CUSTOM) {
+        return open->type == end->type;
     }
-    bool closes = types[0] == types[1] && (types[0] != CUSTOM || (folded[0].size == folded[1].size &&
-                  (folded[0].size == 0 || memcmp(folded[0].contents, folded[1].contents, folded[0].size) == 0)));
-    array_delete(&folded[0]);
-    array_delete(&folded[1]);
-    return closes;
+    if (open->type == CUSTOM && end->type == CUSTOM) {
+        return open->custom_tag_name.size == end->custom_tag_name.size &&
+               names_match(open->custom_tag_name.contents, end->custom_tag_name.contents, open->custom_tag_name.size);
+    }
+    const Tag *custom = open->type == CUSTOM ? open : end;
+    TagType type = open->type == CUSTOM ? end->type : open->type;
+    for (unsigned i = 0; i < sizeof(TAG_TYPES_BY_TAG_NAME) / sizeof(TagMapEntry); i++) {
+        const TagMapEntry *entry = &TAG_TYPES_BY_TAG_NAME[i];
+        if (entry->tag_type == type && strlen(entry->tag_name) == custom->custom_tag_name.size &&
+            names_match(entry->tag_name, custom->custom_tag_name.contents, custom->custom_tag_name.size)) {
+            return true;
+        }
+    }
+    return false;
 #else
     return tag_eq(open, end);
 #endif

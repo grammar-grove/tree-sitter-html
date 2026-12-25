@@ -48,6 +48,14 @@
         },
         {
           "type": "SYMBOL",
+          "name": "processing_instruction"
+        },
+        {
+          "type": "SYMBOL",
+          "name": "cdata"
+        },
+        {
+          "type": "SYMBOL",
           "name": "comment"
         },
         {
@@ -75,6 +83,14 @@
           "name": "erroneous_end_tag"
         }
       ]
+    },
+    "processing_instruction": {
+      "type": "PATTERN",
+      "value": "<\\?([^?<]|\\?+[^?<>])*\\?+>"
+    },
+    "cdata": {
+      "type": "PATTERN",
+      "value": "<!\\[CDATA\\[([^\\]]|\\][^\\]]|\\]\\]+[^\\]>])*\\]\\]+>"
     },
     "element": {
       "type": "CHOICE",

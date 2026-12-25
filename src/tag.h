@@ -281,7 +281,8 @@ static const TagType TAG_TYPES_NOT_ALLOWED_IN_PARAGRAPHS[] = {
     ADDRESS,  ARTICLE,    ASIDE,  BLOCKQUOTE, DETAILS, DIV, DL,
     FIELDSET, FIGCAPTION, FIGURE, FOOTER,     FORM,    H1,  H2,
     H3,       H4,         H5,     H6,         HEADER,  HR,  MAIN,
-    NAV,      OL,         P,      PRE,        SECTION,
+    NAV,      OL,         P,      PRE,        SECTION, DD,  DIALOG, DT, HGROUP,
+    LI,       MENU,       TABLE,  UL,
 };
 
 static TagType tag_type_for_name(const String *tag_name) {
@@ -354,7 +355,7 @@ static bool tag_can_contain(Tag *self, const Tag *other) {
             return child != DT && child != DD;
 
         case P:
-            for (int i = 0; i < 26; i++) {
+            for (unsigned i = 0; i < sizeof(TAG_TYPES_NOT_ALLOWED_IN_PARAGRAPHS) / sizeof(TagType); i++) {
                 if (child == TAG_TYPES_NOT_ALLOWED_IN_PARAGRAPHS[i]) {
                     return false;
                 }
@@ -370,14 +371,24 @@ static bool tag_can_contain(Tag *self, const Tag *other) {
             return child != RB && child != RT && child != RP;
 
         case OPTGROUP:
-            return child != OPTGROUP;
+            return child != OPTGROUP && child != HR;
+
+        case OPTION:
+            return child != OPTION && child != OPTGROUP && child != HR;
+
+        case HEAD:
+            return child != BODY;
+
+        case THEAD:
+        case TBODY:
+            return child != TBODY && child != TFOOT;
 
         case TR:
-            return child != TR;
+            return child != TR && child != TBODY && child != TFOOT;
 
         case TD:
         case TH:
-            return child != TD && child != TH && child != TR;
+            return child != TD && child != TH && child != TR && child != TBODY && child != TFOOT;
 
         default:
             return true;
