@@ -18,8 +18,9 @@ pins it by commit. Versions are GitHub tags and releases; it is not published to
 
 ## Known limitations
 
-- A `<` that does not start a tag, as in `a < b`, is an error.
-- A comment inside a start tag is an error.
+- A comment inside a start tag is an error: HTML has no comments there, and a browser reads `<!--` as the start of an
+  attribute name.
+- An element whose end tag HTML requires is an error when the file ends before it, though a browser closes it.
 - Grammars that extend this one include `src/scanner.c`; its header lists what they may override.
 
 ## Develop

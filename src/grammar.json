@@ -360,6 +360,14 @@
               {
                 "type": "SYMBOL",
                 "name": "_rcdata_start_tag_name"
+              },
+              {
+                "type": "SYMBOL",
+                "name": "_script_start_tag_name"
+              },
+              {
+                "type": "SYMBOL",
+                "name": "_style_start_tag_name"
               }
             ]
           },
@@ -681,7 +689,7 @@
           "type": "TOKEN",
           "content": {
             "type": "PATTERN",
-            "value": "\\s*([^<&\\s]|&([^A-Za-z#<&]|#[^0-9xX<&]))([^<&]|&([^A-Za-z#<&]|#[^0-9xX<&]))*"
+            "value": "\\s*([^<&\\s]|&([^A-Za-z#<&]|#[^0-9xX<&])|<+[^\\p{L}!\\/?<&])([^<&]|&([^A-Za-z#<&]|#[^0-9xX<&])|<+[^\\p{L}!\\/?<&])*"
           }
         },
         {

@@ -77,8 +77,17 @@ module.exports = grammar({
 
     rcdata_start_tag: ($) => seq("<", alias($._rcdata_start_tag_name, $.tag_name), repeat($.attribute), ">"),
 
+    // `<script />` and `<style />` are what SVG and XHTML write for an empty one.
     self_closing_tag: ($) =>
-      seq("<", alias(choice($._start_tag_name, $._rcdata_start_tag_name), $.tag_name), repeat($.attribute), "/>"),
+      seq(
+        "<",
+        alias(
+          choice($._start_tag_name, $._rcdata_start_tag_name, $._script_start_tag_name, $._style_start_tag_name),
+          $.tag_name,
+        ),
+        repeat($.attribute),
+        "/>",
+      ),
 
     end_tag: ($) => seq("</", alias($._end_tag_name, $.tag_name), ">"),
 
@@ -125,7 +134,13 @@ module.exports = grammar({
       ),
 
     // Text keeps the whitespace around it; whitespace alone is not text. An `&` that cannot start a character
-    // reference is text.
-    text: (_) => choice(token(/\s*([^<&\s]|&([^A-Za-z#<&]|#[^0-9xX<&]))([^<&]|&([^A-Za-z#<&]|#[^0-9xX<&]))*/), "&"),
+    // reference is text, and so is a `<` that cannot start a tag, as in `a < b`.
+    text: (_) =>
+      choice(
+        token(
+          /\s*([^<&\s]|&([^A-Za-z#<&]|#[^0-9xX<&])|<+[^\p{L}!\/?<&])([^<&]|&([^A-Za-z#<&]|#[^0-9xX<&])|<+[^\p{L}!\/?<&])*/,
+        ),
+        "&",
+      ),
   },
 });
