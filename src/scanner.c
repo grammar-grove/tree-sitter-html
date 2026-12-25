@@ -29,6 +29,10 @@ enum TokenType {
 // Longer names are cut to this, their last four bytes replaced by a hash of the whole name.
 #define MAX_TAG_NAME_LENGTH UINT8_MAX
 
+// Browsers stop nesting at this depth too: deeper elements become siblings. The stack is copied for every token, so
+// unclosed elements would otherwise take quadratic time.
+#define MAX_TAG_DEPTH 512
+
 typedef struct {
     Array(Tag) tags;
 } Scanner;
@@ -38,7 +42,8 @@ static inline void advance(TSLexer *lexer) { lexer->advance(lexer, false); }
 static inline void skip(TSLexer *lexer) { lexer->advance(lexer, true); }
 
 static unsigned serialize(Scanner *scanner, char *buffer) {
-    uint16_t tag_count = scanner->tags.size > UINT16_MAX ? UINT16_MAX : scanner->tags.size;
+    // A derived grammar can push entries that the depth limit does not see, so the count is bounded here too.
+    uint16_t tag_count = scanner->tags.size > 2 * MAX_TAG_DEPTH ? 2 * MAX_TAG_DEPTH : scanner->tags.size;
     uint16_t serialized_tag_count = 0;
 
     unsigned size = sizeof(tag_count);
@@ -411,6 +416,18 @@ static bool in_void_element(const Scanner *scanner, const bool *valid_symbols) {
            tag_is_void(&scanner->tags.contents[scanner->tags.size - 1]);
 }
 
+// Whether the innermost element must end before `next` starts, to keep the stack within its limit.
+static bool at_max_depth(const Scanner *scanner, const Tag *next) {
+    bool is_end_of_file = next->type == CUSTOM && next->custom_tag_name.size == 0;
+    if (scanner->tags.size < MAX_TAG_DEPTH || tag_is_void(next) || is_end_of_file) {
+        return false;
+    }
+    // Astro's fragments and interpolations are entries under names no tag can have; only their closers end them.
+    const Tag *parent = array_back(&scanner->tags);
+    return parent->type != CUSTOM ||
+           (parent->custom_tag_name.contents[0] != '>' && parent->custom_tag_name.contents[0] != '{');
+}
+
 static bool scan_implicit_end_tag(Scanner *scanner, TSLexer *lexer) {
     Tag *parent = scanner->tags.size == 0 ? NULL : array_back(&scanner->tags);
 
@@ -455,6 +472,7 @@ static bool scan_implicit_end_tag(Scanner *scanner, TSLexer *lexer) {
         parent &&
         (
             !tag_can_contain(parent, &next_tag) ||
+            at_max_depth(scanner, &next_tag) ||
             ((parent->type == HTML || parent->type == HEAD || parent->type == BODY) && lexer->eof(lexer))
         )
     ) {
@@ -598,6 +616,10 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
             if ((valid_symbols[START_TAG_NAME] || valid_symbols[END_TAG_NAME]) && !valid_symbols[RAW_TEXT]) {
                 return valid_symbols[START_TAG_NAME] ? scan_start_tag_name(scanner, lexer, valid_symbols)
                                                      : scan_end_tag_name(scanner, lexer);
+            }
+            // An end tag with no element open, where neither of those is expected.
+            if (valid_symbols[ERRONEOUS_END_TAG_NAME] && !valid_symbols[RAW_TEXT] && scanner->tags.size == 0) {
+                return scan_end_tag_name(scanner, lexer);
             }
     }
 
