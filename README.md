@@ -7,8 +7,9 @@ A [Tree-sitter](https://tree-sitter.github.io/tree-sitter/) grammar for HTML, ma
 
 ## Origin
 
-Forked from [tree-sitter/tree-sitter-c](https://github.com/tree-sitter/tree-sitter-html) and detached from its fork network. Upstream changes are
-merged in by hand; the [polyrepo](https://github.com/grammar-grove/polyrepo) records the last synced commit.
+Forked from [tree-sitter/tree-sitter-html](https://github.com/tree-sitter/tree-sitter-html) and detached from its fork
+network. Upstream changes are merged in by hand; the [polyrepo](https://github.com/grammar-grove/polyrepo) records the
+last synced commit.
 
 ## Use
 
